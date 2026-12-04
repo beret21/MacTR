@@ -7,6 +7,31 @@
         <language>en</language>
 
         <item>
+            <title>MacTR 1.3.22</title>
+            <sparkle:version>1.3.22</sparkle:version>
+            <sparkle:shortVersionString>1.3.22</sparkle:shortVersionString>
+            <description><![CDATA[
+                <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #333; padding: 8px; }
+                    h3 { font-size: 14px; margin: 8px 0 4px; }
+                    ul { padding-left: 20px; margin: 4px 0; }
+                    li { margin: 2px 0; }
+                </style>
+                <h3>v1.3.22 — per-drive disk I/O</h3>
+                <ul>
+                    <li>With an external disk selected, the Disk I/O chart shows read/write rates for each drive (Int / Ext) next to the combined totals.</li>
+                    <li>Each volume is traced to its physical drive, so APFS external drives are split correctly.</li>
+                </ul>
+            ]]></description>
+            <pubDate>Sat, 05 Dec 2026 01:00:00 +0900</pubDate>
+            <enclosure
+                url="https://github.com/beret21/MacTR/releases/download/v1.3.22/MacTR-1.3.22.zip"
+                sparkle:edSignature="GiDXs14V0AjwcnRRL8cob22RcE7zBlrfzm9ew9fOgaT32+Y4sybo29u1aQZC78brB5Bc0zDWZKgqgtULFCx1AA=="
+                length="1839056"
+                type="application/octet-stream"
+            />
+        </item>
+        <item>
             <title>MacTR 1.3.21</title>
             <sparkle:version>1.3.21</sparkle:version>
             <sparkle:shortVersionString>1.3.21</sparkle:shortVersionString>

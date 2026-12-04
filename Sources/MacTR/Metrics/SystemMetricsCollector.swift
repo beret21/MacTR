@@ -190,6 +190,16 @@ struct NetworkSnapshot: Sendable {
 struct DiskIOSnapshot: Sendable {
     let readBytesPerSec: Double
     let writeBytesPerSec: Double
+    /// Per-drive split, filled only while an external disk is selected in Settings.
+    var perDrive: DiskIOSplit? = nil
+}
+
+/// Read/write rates of the startup drive and the selected external drive.
+struct DiskIOSplit: Sendable {
+    let internalRead: Double
+    let internalWrite: Double
+    let externalRead: Double
+    let externalWrite: Double
 }
 
 struct TemperatureSnapshot: Sendable {
@@ -239,6 +249,11 @@ final class SystemMetricsCollector: @unchecked Sendable {
     private var prevDiskRead: UInt64 = 0
     private var prevDiskWrite: UInt64 = 0
     private var prevDiskTime: Date?
+    /// Physical drives (IOBlockStorageDriver registry IDs) behind "/" and the selected
+    /// external volume — refreshed by collectDisk(), used by collectDiskIO() for the split.
+    private var rootIODriverID: UInt64?
+    private var extIODriverID: UInt64?
+    private var prevDriverBytes: [UInt64: (read: UInt64, write: UInt64)] = [:]
 
     // Previous swap counters for activity rate calculation
     private var prevSwapIns: UInt64 = 0
@@ -490,9 +505,12 @@ final class SystemMetricsCollector: @unchecked Sendable {
     func collectDisk() -> DiskSnapshot {
         var snap = measureVolume(path: "/")
         snap.name = Self.rootVolumeName()
+        extIODriverID = nil
         let wanted = DiskSelection.selectedUUID
         if !wanted.isEmpty {
+            if rootIODriverID == nil { rootIODriverID = Self.blockDriverID(forPath: "/") }
             if let vol = DiskSelection.availableVolumes().first(where: { $0.uuid == wanted }) {
+                extIODriverID = Self.blockDriverID(forPath: vol.path)
                 let m = measureVolume(path: vol.path)
                 snap.external = ExternalDisk(name: vol.name, mounted: true,
                                              totalGB: m.totalGB, usedGB: m.usedGB, freeGB: m.freeGB)
@@ -502,6 +520,37 @@ final class SystemMetricsCollector: @unchecked Sendable {
             }
         }
         return snap
+    }
+
+    /// The physical drive a mounted volume lives on: the volume's BSD device (statfs),
+    /// then up the IOService plane to its IOBlockStorageDriver. Works through APFS
+    /// (volume → container → synthesized disk → physical partition → whole disk).
+    static func blockDriverID(forPath path: String) -> UInt64? {
+        var fs = statfs()
+        guard statfs(path, &fs) == 0 else { return nil }
+        let from = withUnsafePointer(to: &fs.f_mntfromname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+        guard from.hasPrefix("/dev/") else { return nil }
+        let bsd = String(from.dropFirst(5))
+        guard let match = IOBSDNameMatching(kIOMainPortDefault, 0, bsd) else { return nil }
+        var entry = IOServiceGetMatchingService(kIOMainPortDefault, match)
+        guard entry != 0 else { return nil }
+        for _ in 0..<24 {
+            if IOObjectConformsTo(entry, "IOBlockStorageDriver") != 0 {
+                var id: UInt64 = 0
+                IORegistryEntryGetRegistryEntryID(entry, &id)
+                IOObjectRelease(entry)
+                return id
+            }
+            var parent: io_registry_entry_t = 0
+            let kr = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent)
+            IOObjectRelease(entry)
+            guard kr == KERN_SUCCESS, parent != 0 else { return nil }
+            entry = parent
+        }
+        IOObjectRelease(entry)
+        return nil
     }
 
     private static func rootVolumeName() -> String {
@@ -720,6 +769,7 @@ final class SystemMetricsCollector: @unchecked Sendable {
         let now = Date()
         var totalRead: UInt64 = 0
         var totalWrite: UInt64 = 0
+        var driverBytes: [UInt64: (read: UInt64, write: UInt64)] = [:]
 
         // Use IOKit to get disk statistics
         let matching = IOServiceMatching("IOBlockStorageDriver")
@@ -739,8 +789,15 @@ final class SystemMetricsCollector: @unchecked Sendable {
                   let stats = dict["Statistics"] as? [String: Any]
             else { continue }
 
-            if let rb = stats["Bytes (Read)"] as? UInt64 { totalRead += rb }
-            if let wb = stats["Bytes (Write)"] as? UInt64 { totalWrite += wb }
+            let rb = stats["Bytes (Read)"] as? UInt64 ?? 0
+            let wb = stats["Bytes (Write)"] as? UInt64 ?? 0
+            totalRead += rb
+            totalWrite += wb
+            if extIODriverID != nil {
+                var id: UInt64 = 0
+                IORegistryEntryGetRegistryEntryID(service, &id)
+                if id == extIODriverID || id == rootIODriverID { driverBytes[id] = (rb, wb) }
+            }
         }
 
         var readPerSec: Double = 0
@@ -758,11 +815,28 @@ final class SystemMetricsCollector: @unchecked Sendable {
             }
         }
 
+        // Per-drive split (only while an external disk is selected)
+        var split: DiskIOSplit? = nil
+        if let ext = extIODriverID, let root = rootIODriverID, let prevTime = prevDiskTime {
+            let elapsed = now.timeIntervalSince(prevTime)
+            func rate(_ id: UInt64) -> (Double, Double) {
+                guard elapsed > 0, let cur = driverBytes[id], let old = prevDriverBytes[id],
+                      cur.read >= old.read, cur.write >= old.write else { return (0, 0) }
+                return (Double(cur.read - old.read) / elapsed, Double(cur.write - old.write) / elapsed)
+            }
+            let (ir, iw) = rate(root)
+            let (er, ew) = rate(ext)
+            split = DiskIOSplit(internalRead: ir, internalWrite: iw,
+                                externalRead: er, externalWrite: ew)
+        }
+        prevDriverBytes = driverBytes
+
         prevDiskRead = totalRead
         prevDiskWrite = totalWrite
         prevDiskTime = now
 
-        return DiskIOSnapshot(readBytesPerSec: readPerSec, writeBytesPerSec: writePerSec)
+        return DiskIOSnapshot(readBytesPerSec: readPerSec, writeBytesPerSec: writePerSec,
+                              perDrive: split)
     }
 
     // MARK: - Temperature (SMC)

@@ -219,8 +219,12 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
             disk.external = ExternalDisk(name: "Extender", mounted: true,
                                          totalGB: 500, usedGB: 110, freeGB: 390)
         }
+        let simSplit = disk.external == nil ? nil
+            : DiskIOSplit(internalRead: 12_400_000, internalWrite: 7_100_000,
+                          externalRead: 2_600_000, externalWrite: 900_000)
         let net = NetworkSnapshot(rxBytesPerSec: 2_500_000, txBytesPerSec: 350_000)
-        let diskIO = DiskIOSnapshot(readBytesPerSec: 15_000_000, writeBytesPerSec: 8_000_000)
+        let diskIO = DiskIOSnapshot(readBytesPerSec: 15_000_000, writeBytesPerSec: 8_000_000,
+                                    perDrive: simSplit)
         let temp = TemperatureSnapshot(cpuTemp: 52, gpuTemp: 45, thermalState: 0)
         let gpu = GPUSnapshot(name: "Apple GPU", cores: 30,
                               deviceUtil: 12, rendererUtil: 8, tilerUtil: 5,
@@ -714,6 +718,25 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
             topLabel: "R", bottomLabel: "W",
             topCurrent: Draw.formatBytesPerSec(diskIO.readBytesPerSec),
             bottomCurrent: Draw.formatBytesPerSec(diskIO.writeBytesPerSec))
+
+        // With an external disk selected: per-drive split, right-aligned on the R and W
+        // label lines (the chart and the totals on the left stay the combined figures).
+        if let split = diskIO.perDrive {
+            let font = Fonts.system(15)
+            let rText = "Int \(Self.compactRate(split.internalRead)) · Ext \(Self.compactRate(split.externalRead))"
+            let wText = "Int \(Self.compactRate(split.internalWrite)) · Ext \(Self.compactRate(split.externalWrite))"
+            Draw.rightText(ctx, rText, rightX: ioX + ioW, y: ioChartY, font: font, color: Color.textS)
+            Draw.rightText(ctx, wText, rightX: ioX + ioW, y: ioChartY + ioChartH - 16,
+                           font: font, color: Color.textS)
+        }
+    }
+
+    /// Short rate for the per-drive split: 20.1M, 512K, 0 (bytes per second).
+    private static func compactRate(_ bps: Double) -> String {
+        if bps >= 1e9 { return String(format: "%.1fG", bps / 1e9) }
+        if bps >= 1e6 { return String(format: "%.1fM", bps / 1e6) }
+        if bps >= 1e3 { return String(format: "%.0fK", bps / 1e3) }
+        return "0"
     }
 
     /// One drive in the two-drive DISK layout, 130 px tall starting at `y`.
