@@ -7,6 +7,32 @@
         <language>en</language>
 
         <item>
+            <title>MacTR 1.3.21</title>
+            <sparkle:version>1.3.21</sparkle:version>
+            <sparkle:shortVersionString>1.3.21</sparkle:shortVersionString>
+            <description><![CDATA[
+                <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #333; padding: 8px; }
+                    h3 { font-size: 14px; margin: 8px 0 4px; }
+                    ul { padding-left: 20px; margin: 4px 0; }
+                    li { margin: 2px 0; }
+                </style>
+                <h3>v1.3.21 — optional external disk</h3>
+                <ul>
+                    <li>New option in Settings › Display › Disk: show an external drive alongside the internal disk. The internal disk is always shown; the default is unchanged.</li>
+                    <li>With an external drive selected, the DISK panel shows both drives in two rows (gauge, total, used and free for each).</li>
+                    <li>If the selected drive is unplugged, its row shows "Not connected" and updates as soon as it is plugged back in.</li>
+                </ul>
+            ]]></description>
+            <pubDate>Sat, 05 Dec 2026 00:20:00 +0900</pubDate>
+            <enclosure
+                url="https://github.com/beret21/MacTR/releases/download/v1.3.21/MacTR-1.3.21.zip"
+                sparkle:edSignature="w1Q1VnzkNgm6k9QoSL0ka54clHsvuORRC8Xx1ukk7+TM7p0f3h9RjwsV4X71Gp//GPzrTm2P9WMmsJwR/BXuDg=="
+                length="1836229"
+                type="application/octet-stream"
+            />
+        </item>
+        <item>
             <title>MacTR 1.3.20</title>
             <sparkle:version>1.3.20</sparkle:version>
             <sparkle:shortVersionString>1.3.20</sparkle:shortVersionString>

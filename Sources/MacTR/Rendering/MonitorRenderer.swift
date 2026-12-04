@@ -26,6 +26,10 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
     private var _temp: TemperatureSnapshot?
     private var _bat: BatterySnapshot?
     private var _sys: SystemSnapshot?
+    /// Set when a volume is mounted/unmounted, so the DISK panel updates without
+    /// waiting for the 60 s free-space cycle.
+    private var _diskDirty = false
+    private var volumeObservers: [NSObjectProtocol] = []
 
     // Reusable CGContext — avoids allocating 3.6MB every 0.5s (prevents CG raster data leak)
     private var reusableCtx: CGContext?
@@ -82,6 +86,18 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         _cpu = cpu1
         lock.unlock()
 
+        // Re-read the DISK panel as soon as a drive is plugged in or ejected.
+        if volumeObservers.isEmpty {
+            let nc = NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+                volumeObservers.append(nc.addObserver(forName: name, object: nil, queue: nil) {
+                    [weak self] _ in
+                    guard let self else { return }
+                    self.lock.lock(); self._diskDirty = true; self.lock.unlock()
+                })
+            }
+        }
+
         // Start async collection loop
         metricsQueue.async { [weak self] in self?.metricsLoop() }
     }
@@ -96,6 +112,7 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         var slowTick = 0
         var tempTick = 10    // first pass collects immediately
         var diskTick = 120
+        var diskSelection = DiskSelection.selectedUUID
         var diagTick = 600   // scan immediately on first pass — existing filings are evidence
         while metricsRunning {
             // Fast metrics every tick
@@ -136,7 +153,14 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
             // Free space every ~60 s: the important-usage capacity query goes through
             // the CacheDelete daemon (and logs there) on every call, and free space
             // changes slowly.
+            // …but immediately when the user picks another volume or a drive comes/goes.
             diskTick += 1
+            let selection = DiskSelection.selectedUUID
+            lock.lock(); let mountChanged = _diskDirty; _diskDirty = false; lock.unlock()
+            if selection != diskSelection || mountChanged {
+                diskSelection = selection
+                diskTick = 120
+            }
             if diskTick >= 120 {
                 let disk = collector.collectDisk()
                 lock.lock(); _disk = disk; lock.unlock()
@@ -190,7 +214,11 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         let sys = SystemSnapshot(uptimeSeconds: 86400 + 7200 + 1800, processCount: 412,
                                  selfCPUPercent: 1.8, selfShareOfLoad: 4,
                                  selfFootprintBytes: 92 * 1_048_576)
-        let disk = DiskSnapshot(totalGB: 1000, usedGB: 420, freeGB: 580)
+        var disk = DiskSnapshot(totalGB: 1000, usedGB: 420, freeGB: 580, name: "Macintosh HD")
+        if ProcessInfo.processInfo.arguments.contains("--external") {
+            disk.external = ExternalDisk(name: "Extender", mounted: true,
+                                         totalGB: 500, usedGB: 110, freeGB: 390)
+        }
         let net = NetworkSnapshot(rxBytesPerSec: 2_500_000, txBytesPerSec: 350_000)
         let diskIO = DiskIOSnapshot(readBytesPerSec: 15_000_000, writeBytesPerSec: 8_000_000)
         let temp = TemperatureSnapshot(cpuTemp: 52, gpuTemp: 45, thermalState: 0)
@@ -613,46 +641,59 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         let x = Layout.panelX(3)
         let pw = Layout.panelWidth
         let py = Layout.panelY
-        let dpct = disk.percent
 
         Draw.panel(ctx, x: x, y: py, w: pw, h: Layout.panelHeight, accent: Color.orange)
         Draw.text(ctx, "DISK", x: x + 20, y: py + 14,
                   font: Fonts.system(24, weight: .bold), color: Color.orange)
-        Draw.text(ctx, String(format: "%.0f GB", disk.totalGB), x: x + pw - 85, y: py + 16,
-                  font: Fonts.system(18), color: Color.textD)
 
-        // Arc gauge
-        let gcx = x + 100, gcy = py + 138
-        Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: 70,
-                      percent: dpct,
-                      color: Color.forPercent(dpct),
-                      colorDark: Color.forPercentDark(dpct), thickness: 13)
-        Draw.centeredText(ctx, String(format: "%.0f", dpct), cx: gcx, y: gcy - 28,
-                          font: Fonts.system(50, weight: .bold), color: Color.textW)
-        Draw.centeredText(ctx, "%", cx: gcx, y: gcy + 24,
-                          font: Fonts.system(20), color: Color.textS)
+        if let ext = disk.external {
+            // Two drives: one compact row each (small gauge + name/total + Used/Free).
+            renderVolumeRow(ctx, x: x, y: py + 52, name: disk.name, mounted: true,
+                            percent: disk.percent, totalGB: disk.totalGB,
+                            usedGB: disk.usedGB, freeGB: disk.freeGB)
+            Draw.line(ctx, from: CGPoint(x: x + 12, y: py + 190),
+                      to: CGPoint(x: x + pw - 12, y: py + 190), color: Color.border)
+            renderVolumeRow(ctx, x: x, y: py + 200, name: ext.name, mounted: ext.mounted,
+                            percent: ext.percent, totalGB: ext.totalGB,
+                            usedGB: ext.usedGB, freeGB: ext.freeGB)
+        } else {
+            let dpct = disk.percent
+            Draw.text(ctx, String(format: "%.0f GB", disk.totalGB), x: x + pw - 85, y: py + 16,
+                      font: Fonts.system(18), color: Color.textD)
 
-        // Details
-        let rx = x + 194
-        let rw = pw - 218
-        var ry = py + 48
+            // Arc gauge
+            let gcx = x + 100, gcy = py + 138
+            Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: 70,
+                          percent: dpct,
+                          color: Color.forPercent(dpct),
+                          colorDark: Color.forPercentDark(dpct), thickness: 13)
+            Draw.centeredText(ctx, String(format: "%.0f", dpct), cx: gcx, y: gcy - 28,
+                              font: Fonts.system(50, weight: .bold), color: Color.textW)
+            Draw.centeredText(ctx, "%", cx: gcx, y: gcy + 24,
+                              font: Fonts.system(20), color: Color.textS)
 
-        Draw.text(ctx, "Storage", x: rx, y: ry,
-                  font: Fonts.system(18), color: Color.textL)
-        ry += 30
+            // Details
+            let rx = x + 194
+            let rw = pw - 218
+            var ry = py + 48
 
-        let diskItems: [(String, Double, CGColor)] = [
-            ("Used", disk.usedGB, Color.orange),
-            ("Free", disk.freeGB, Color.green),
-        ]
-        for (label, val, color) in diskItems {
-            Draw.text(ctx, label, x: rx, y: ry,
-                      font: Fonts.system(22), color: Color.textL)
-            Draw.text(ctx, String(format: "%.0f GB", val), x: rx + rw - 80, y: ry,
-                      font: Fonts.system(22), color: Color.textS)
-            Draw.bar(ctx, x: rx, y: ry + 30, w: rw, h: 12,
-                     percent: val / disk.totalGB * 100, color: color)
-            ry += 62
+            Draw.text(ctx, "Storage", x: rx, y: ry,
+                      font: Fonts.system(18), color: Color.textL)
+            ry += 30
+
+            let diskItems: [(String, Double, CGColor)] = [
+                ("Used", disk.usedGB, Color.orange),
+                ("Free", disk.freeGB, Color.green),
+            ]
+            for (label, val, color) in diskItems {
+                Draw.text(ctx, label, x: rx, y: ry,
+                          font: Fonts.system(22), color: Color.textL)
+                Draw.text(ctx, String(format: "%.0f GB", val), x: rx + rw - 80, y: ry,
+                          font: Fonts.system(22), color: Color.textS)
+                Draw.bar(ctx, x: rx, y: ry + 30, w: rw, h: 12,
+                         percent: disk.totalGB > 0 ? val / disk.totalGB * 100 : 0, color: color)
+                ry += 62
+            }
         }
 
         // Disk I/O mirror bar chart — same divider/chart size as Network
@@ -673,6 +714,64 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
             topLabel: "R", bottomLabel: "W",
             topCurrent: Draw.formatBytesPerSec(diskIO.readBytesPerSec),
             bottomCurrent: Draw.formatBytesPerSec(diskIO.writeBytesPerSec))
+    }
+
+    /// One drive in the two-drive DISK layout, 130 px tall starting at `y`.
+    private func renderVolumeRow(_ ctx: CGContext, x: Int, y: Int, name: String, mounted: Bool,
+                                 percent: Double, totalGB: Double, usedGB: Double, freeGB: Double) {
+        let pw = Layout.panelWidth
+        let gcx = x + 72, gcy = y + 66
+        Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: 50,
+                      percent: mounted ? percent : 0,
+                      color: Color.forPercent(percent),
+                      colorDark: Color.forPercentDark(percent), thickness: 10)
+        Draw.centeredText(ctx, mounted ? String(format: "%.0f%%", percent) : "—",
+                          cx: gcx, y: gcy - 18,
+                          font: Fonts.system(30, weight: .bold), color: Color.textW)
+
+        let rx = x + 140
+        let rw = pw - 140 - 20
+        let fmt: (Double) -> String = { gb in
+            gb >= 1000 ? String(format: "%.1f TB", gb / 1000) : String(format: "%.0f GB", gb)
+        }
+
+        // Name (shrunk / truncated to leave room for the total on the right)
+        let totalText = mounted ? fmt(totalGB) : ""
+        let totalFont = Fonts.system(17)
+        let room = rw - (totalText.isEmpty ? 0 : Draw.textWidth(totalText, font: totalFont) + 8)
+        var label = name
+        var size: CGFloat = 19
+        while size > 14 && Draw.textWidth(label, font: Fonts.system(size, weight: .medium)) > room {
+            size -= 1
+        }
+        while label.count > 1 && Draw.textWidth(label, font: Fonts.system(size, weight: .medium)) > room {
+            label = String(label.dropLast(2)) + "…"
+        }
+        Draw.text(ctx, label, x: rx, y: y + 6 + Int(19 - size),
+                  font: Fonts.system(size, weight: .medium),
+                  color: mounted ? Color.textL : Color.orange)
+        if mounted {
+            Draw.rightText(ctx, totalText, rightX: rx + rw, y: y + 8, font: totalFont, color: Color.textD)
+        }
+
+        guard mounted else {
+            Draw.text(ctx, "Not connected", x: rx, y: y + 46,
+                      font: Fonts.system(19), color: Color.textD)
+            return
+        }
+        let rows: [(String, Double, CGColor)] = [
+            ("Used", usedGB, Color.orange),
+            ("Free", freeGB, Color.green),
+        ]
+        var ry = y + 38
+        for (lbl, val, color) in rows {
+            Draw.text(ctx, lbl, x: rx, y: ry, font: Fonts.system(19), color: Color.textL)
+            Draw.rightText(ctx, fmt(val), rightX: rx + rw, y: ry,
+                           font: Fonts.system(19), color: Color.textS)
+            Draw.bar(ctx, x: rx, y: ry + 26, w: rw, h: 8,
+                     percent: totalGB > 0 ? val / totalGB * 100 : 0, color: color)
+            ry += 46
+        }
     }
 
     // MARK: - System Panel

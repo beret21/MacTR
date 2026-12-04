@@ -104,7 +104,82 @@ struct DiskSnapshot: Sendable {
     let totalGB: Double
     let usedGB: Double
     let freeGB: Double
-    var percent: Double { usedGB / totalGB * 100 }
+    /// Startup volume name (e.g. "Macintosh HD").
+    var name: String = "Storage"
+    /// Optional second drive chosen in Settings; nil when the option is off.
+    var external: ExternalDisk? = nil
+    var percent: Double { totalGB > 0 ? usedGB / totalGB * 100 : 0 }
+}
+
+/// The optional external drive shown under the startup disk.
+struct ExternalDisk: Sendable {
+    let name: String
+    /// false while the chosen drive is unplugged — the panel keeps its row and says so.
+    let mounted: Bool
+    var totalGB: Double = 0
+    var usedGB: Double = 0
+    var freeGB: Double = 0
+    var percent: Double { totalGB > 0 ? usedGB / totalGB * 100 : 0 }
+}
+
+// MARK: - Disk volume selection
+
+/// A mounted local volume the DISK panel can show.
+struct DiskVolume: Identifiable, Hashable, Sendable {
+    let uuid: String
+    let name: String
+    let path: String
+    let totalGB: Double
+    let isRoot: Bool
+    var id: String { uuid }
+}
+
+/// The optional extra volume the DISK panel shows under the startup disk. Stored by volume
+/// UUID (stable across remounts and renames); empty = option off. The name is kept only
+/// to tell the user which drive is missing while it is unplugged.
+enum DiskSelection {
+    static let uuidKey = "diskVolumeUUID"
+    static let nameKey = "diskVolumeName"
+
+    static var selectedUUID: String { UserDefaults.standard.string(forKey: uuidKey) ?? "" }
+    static var selectedName: String { UserDefaults.standard.string(forKey: nameKey) ?? "" }
+
+    static func select(_ volume: DiskVolume?) {
+        if let v = volume, !v.isRoot {
+            UserDefaults.standard.set(v.uuid, forKey: uuidKey)
+            UserDefaults.standard.set(v.name, forKey: nameKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: uuidKey)
+            UserDefaults.standard.removeObject(forKey: nameKey)
+        }
+    }
+
+    private static let keys: [URLResourceKey] = [
+        .volumeUUIDStringKey, .volumeLocalizedNameKey, .volumeIsRootFileSystemKey,
+        .volumeIsLocalKey, .volumeIsBrowsableKey, .volumeTotalCapacityKey,
+    ]
+
+    /// Mounted, user-visible local volumes: the startup disk first, then the rest
+    /// (external drives, extra internal volumes). Network shares are excluded — their
+    /// capacity calls can block on the network.
+    static func availableVolumes() -> [DiskVolume] {
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        var result: [DiskVolume] = []
+        for url in urls {
+            guard let v = try? url.resourceValues(forKeys: Set(keys)),
+                  v.volumeIsLocal == true, v.volumeIsBrowsable != false,
+                  let uuid = v.volumeUUIDString
+            else { continue }
+            result.append(DiskVolume(
+                uuid: uuid,
+                name: v.volumeLocalizedName ?? url.lastPathComponent,
+                path: url.path,
+                totalGB: Double(v.volumeTotalCapacity ?? 0) / 1e9,
+                isRoot: v.volumeIsRootFileSystem == true))
+        }
+        return result.sorted { ($0.isRoot ? 0 : 1, $0.name) < ($1.isRoot ? 0 : 1, $1.name) }
+    }
 }
 
 struct NetworkSnapshot: Sendable {
@@ -411,17 +486,45 @@ final class SystemMetricsCollector: @unchecked Sendable {
     /// mistake as judging memory by used% instead of pressure.
     /// Units are decimal GB (1e9) to match Finder/Apple conventions.
     /// No subprocess: replaces the old `diskutil apfs list` shell-out entirely.
+    /// Always measures the startup disk; also the external drive chosen in Settings, if any.
     func collectDisk() -> DiskSnapshot {
+        var snap = measureVolume(path: "/")
+        snap.name = Self.rootVolumeName()
+        let wanted = DiskSelection.selectedUUID
+        if !wanted.isEmpty {
+            if let vol = DiskSelection.availableVolumes().first(where: { $0.uuid == wanted }) {
+                let m = measureVolume(path: vol.path)
+                snap.external = ExternalDisk(name: vol.name, mounted: true,
+                                             totalGB: m.totalGB, usedGB: m.usedGB, freeGB: m.freeGB)
+            } else {
+                let saved = DiskSelection.selectedName
+                snap.external = ExternalDisk(name: saved.isEmpty ? "External" : saved, mounted: false)
+            }
+        }
+        return snap
+    }
+
+    private static func rootVolumeName() -> String {
         let url = URL(fileURLWithPath: "/")
+        return (try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]))?
+            .volumeLocalizedName ?? "Storage"
+    }
+
+    private func measureVolume(path: String) -> DiskSnapshot {
+        let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [
             .volumeTotalCapacityKey,
             .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
         ]
         if let v = try? url.resourceValues(forKeys: keys),
-           let total = v.volumeTotalCapacity,
-           let important = v.volumeAvailableCapacityForImportantUsage {
+           let total = v.volumeTotalCapacity, total > 0 {
+            // Important-usage includes purgeable space; some file systems (exFAT, FAT)
+            // report 0 or nothing for it, so fall back to the plain available capacity.
+            let important = v.volumeAvailableCapacityForImportantUsage ?? 0
+            let free = important > 0 ? Int64(important) : Int64(v.volumeAvailableCapacity ?? 0)
             let totalGB = Double(total) / 1e9
-            let freeGB = Double(important) / 1e9
+            let freeGB = Double(free) / 1e9
             return DiskSnapshot(totalGB: totalGB,
                                 usedGB: max(totalGB - freeGB, 0),
                                 freeGB: freeGB)
@@ -429,7 +532,7 @@ final class SystemMetricsCollector: @unchecked Sendable {
 
         // Fallback: statvfs (excludes purgeable, so it under-reports free space)
         var stat = statvfs()
-        guard statvfs("/", &stat) == 0 else {
+        guard statvfs(path, &stat) == 0 else {
             return DiskSnapshot(totalGB: 0, usedGB: 0, freeGB: 0)
         }
         let total = Double(stat.f_blocks) * Double(stat.f_frsize) / 1e9

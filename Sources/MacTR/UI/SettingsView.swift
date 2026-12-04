@@ -2,6 +2,7 @@
 //
 // Tabs: General | Display | Device | About
 
+import AppKit
 import ServiceManagement
 import SwiftUI
 
@@ -9,6 +10,8 @@ struct SettingsView: View {
     @Bindable var state: AppState
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var scanIntensity = ScanScheduler.shared.intensity
+    @State private var diskVolumes: [DiskVolume] = []
+    @State private var diskUUID = DiskSelection.selectedUUID
 
     var body: some View {
         TabView {
@@ -28,7 +31,7 @@ struct SettingsView: View {
                 aboutView
             }
         }
-        .frame(width: 480, height: 340)
+        .frame(width: 480, height: 420)
     }
 
     // MARK: - General Tab
@@ -114,6 +117,39 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Disk") {
+                Picker("외장 디스크", selection: $diskUUID) {
+                    Text("표시 안 함").tag("")
+                    ForEach(diskVolumes.filter { !$0.isRoot }) { vol in
+                        Text(diskLabel(vol)).tag(vol.uuid)
+                    }
+                    // Chosen drive is unplugged: keep it selectable so the choice survives.
+                    if !diskUUID.isEmpty, !diskVolumes.contains(where: { $0.uuid == diskUUID }) {
+                        Text("\(DiskSelection.selectedName) (연결 안 됨)").tag(diskUUID)
+                    }
+                }
+                .onChange(of: diskUUID) { _, newValue in
+                    if newValue.isEmpty {
+                        DiskSelection.select(nil)
+                    } else if let vol = diskVolumes.first(where: { $0.uuid == newValue }) {
+                        DiskSelection.select(vol)
+                    }
+                }
+                Text("내장 디스크는 항상 표시합니다. 외장 디스크를 고르면 DISK 패널에 "
+                     + "두 디스크가 위아래로 함께 나옵니다. 연결이 끊기면 'Not connected'로 "
+                     + "표시하고, I/O 그래프는 모든 드라이브의 합계입니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .onAppear { diskVolumes = DiskSelection.availableVolumes() }
+            .onReceive(NSWorkspace.shared.notificationCenter
+                .publisher(for: NSWorkspace.didMountNotification)) { _ in
+                diskVolumes = DiskSelection.availableVolumes()
+            }
+            .onReceive(NSWorkspace.shared.notificationCenter
+                .publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+                diskVolumes = DiskSelection.availableVolumes()
+            }
             Section("Rotation") {
                 Toggle("Rotate 180°", isOn: $state.rotateDisplay)
                     .onChange(of: state.rotateDisplay) {
@@ -208,6 +244,12 @@ struct SettingsView: View {
             log("[Settings] Launch at login: \(error.localizedDescription)")
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
+    }
+
+    private func diskLabel(_ vol: DiskVolume) -> String {
+        let size = vol.totalGB >= 1000 ? String(format: "%.1f TB", vol.totalGB / 1000)
+                                       : String(format: "%.0f GB", vol.totalGB)
+        return "\(vol.name) · \(size)"
     }
 
     private var brightnessBinding: Binding<Double> {
