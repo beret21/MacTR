@@ -112,6 +112,9 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 
 ## Changelog
 
+### v1.3.23 (2026-12-05)
+- Per-drive I/O labels (Int / Ext) now stay in fixed positions; each value is right-aligned in its own slot instead of the whole line shifting as numbers change width
+
 ### v1.3.22 (2026-12-05)
 - With an external disk selected, the Disk I/O chart shows per-drive read/write rates (internal and external) next to the combined totals
 - Each volume is traced to its physical drive, so APFS external drives are split correctly
@@ -130,11 +133,6 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 - Menu bar icon is redrawn only when the connection state changes; background drawn once and reused; frames drawn directly in panel orientation
 - Disk free space checked every minute, temperature every 5 seconds
 - SYSTEM panel bottom block titled "MacTR Process Load" — CPU as % of one core and % of total system load
-
-### v1.3.18 (2026-11-21)
-- Show MacTR's own CPU use, its share of all CPU work, and its memory footprint at the bottom of the SYSTEM panel
-- Uptime shown as days, hours and minutes (e.g. 16d 15h 38m)
-- Fix the SYSTEM panel divider drawn across the Processes row; values right-aligned
 
 Older releases: see [CHANGELOG.md](CHANGELOG.md) for the full release history.
 

@@ -7,6 +7,30 @@
         <language>en</language>
 
         <item>
+            <title>MacTR 1.3.23</title>
+            <sparkle:version>1.3.23</sparkle:version>
+            <sparkle:shortVersionString>1.3.23</sparkle:shortVersionString>
+            <description><![CDATA[
+                <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #333; padding: 8px; }
+                    h3 { font-size: 14px; margin: 8px 0 4px; }
+                    ul { padding-left: 20px; margin: 4px 0; }
+                    li { margin: 2px 0; }
+                </style>
+                <h3>v1.3.23 — steady per-drive I/O labels</h3>
+                <ul>
+                    <li>The per-drive I/O labels (Int / Ext) now stay in fixed positions. Each value is right-aligned in its own slot, so the line no longer shifts as numbers change width.</li>
+                </ul>
+            ]]></description>
+            <pubDate>Sat, 05 Dec 2026 01:30:00 +0900</pubDate>
+            <enclosure
+                url="https://github.com/beret21/MacTR/releases/download/v1.3.23/MacTR-1.3.23.zip"
+                sparkle:edSignature="xSc8IxyWt2rj6JZ+geE1Np6HG5vpd/Stvyt8jILjvsuY64Pfnq+he65T04nQ5ZP3kZh/P7dNyB4pYq59wcjIDA=="
+                length="1839515"
+                type="application/octet-stream"
+            />
+        </item>
+        <item>
             <title>MacTR 1.3.22</title>
             <sparkle:version>1.3.22</sparkle:version>
             <sparkle:shortVersionString>1.3.22</sparkle:shortVersionString>

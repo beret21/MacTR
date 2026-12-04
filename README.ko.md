@@ -120,6 +120,9 @@ USB 통신은 [thermalright-trcc-linux](https://github.com/Lexonight1/thermalrig
 
 ## 변경 이력
 
+### v1.3.23 (2026-12-05)
+- 드라이브별 I/O 라벨(Int / Ext) 위치 고정 — 수치 자릿수가 바뀌어도 줄 전체가 움직이지 않고, 수치는 각자 칸 안에서 오른쪽 정렬
+
 ### v1.3.22 (2026-12-05)
 - 외장 디스크 선택 시 Disk I/O 차트에 드라이브별 읽기/쓰기 속도(내장·외장)를 합계 옆에 표시
 - 볼륨마다 실제 물리 드라이브를 찾아 계산 — APFS 외장 드라이브도 정확히 구분
@@ -138,11 +141,6 @@ USB 통신은 [thermalright-trcc-linux](https://github.com/Lexonight1/thermalrig
 - 메뉴바 아이콘은 연결 상태가 바뀔 때만 다시 그림, 배경은 한 번 그려 재사용, 프레임은 패널 방향으로 바로 그림
 - 디스크 여유 공간은 1분마다, 온도는 5초마다 확인
 - SYSTEM 패널 하단 블록 제목을 "MacTR Process Load"로 변경 — CPU를 코어 1개 기준 %와 전체 시스템 부하 대비 %로 표시
-
-### v1.3.18 (2026-11-21)
-- SYSTEM 패널 하단에 MacTR 자체 CPU 사용량, 전체 CPU 부하 중 비중, 메모리 사용량 표시
-- 가동 시간을 일·시·분으로 표시 (예: 16d 15h 38m)
-- SYSTEM 패널 구분선이 Processes 줄을 가로지르던 문제 수정, 수치 오른쪽 정렬
 
 이전 버전: 전체 릴리즈 이력은 [CHANGELOG.md](CHANGELOG.md)(영문)를 참고하세요.
 

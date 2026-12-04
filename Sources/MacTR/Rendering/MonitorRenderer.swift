@@ -721,13 +721,27 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
 
         // With an external disk selected: per-drive split, right-aligned on the R and W
         // label lines (the chart and the totals on the left stay the combined figures).
+        // Fixed columns so "Int"/"Ext" never shift as the numbers change width:
+        // each value is right-aligned in a slot sized for the widest value (999.9M).
         if let split = diskIO.perDrive {
             let font = Fonts.system(15)
-            let rText = "Int \(Self.compactRate(split.internalRead)) · Ext \(Self.compactRate(split.externalRead))"
-            let wText = "Int \(Self.compactRate(split.internalWrite)) · Ext \(Self.compactRate(split.externalWrite))"
-            Draw.rightText(ctx, rText, rightX: ioX + ioW, y: ioChartY, font: font, color: Color.textS)
-            Draw.rightText(ctx, wText, rightX: ioX + ioW, y: ioChartY + ioChartH - 16,
-                           font: font, color: Color.textS)
+            let valW = Draw.textWidth("999.9M", font: font)
+            let extValR = ioX + ioW
+            let extLblX = extValR - valW - 6 - Draw.textWidth("Ext", font: font)
+            let intValR = extLblX - 16
+            let intLblX = intValR - valW - 6 - Draw.textWidth("Int", font: font)
+            let rows: [(Int, Double, Double)] = [
+                (ioChartY, split.internalRead, split.externalRead),
+                (ioChartY + ioChartH - 16, split.internalWrite, split.externalWrite),
+            ]
+            for (ty, intVal, extVal) in rows {
+                Draw.text(ctx, "Int", x: intLblX, y: ty, font: font, color: Color.textD)
+                Draw.rightText(ctx, Self.compactRate(intVal), rightX: intValR, y: ty,
+                               font: font, color: Color.textS)
+                Draw.text(ctx, "Ext", x: extLblX, y: ty, font: font, color: Color.textD)
+                Draw.rightText(ctx, Self.compactRate(extVal), rightX: extValR, y: ty,
+                               font: font, color: Color.textS)
+            }
         }
     }
 

@@ -2,6 +2,9 @@
 
 Full release history of MacTR, newest first. The README lists only the latest five releases.
 
+### v1.3.23 (2026-12-05)
+- Per-drive I/O labels (Int / Ext) now stay in fixed positions; each value is right-aligned in its own slot instead of the whole line shifting as numbers change width
+
 ### v1.3.22 (2026-12-05)
 - With an external disk selected, the Disk I/O chart shows per-drive read/write rates (internal and external) next to the combined totals
 - Each volume is traced to its physical drive, so APFS external drives are split correctly
