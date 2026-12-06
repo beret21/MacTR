@@ -237,11 +237,21 @@ final class MetricsLogger: @unchecked Sendable {
         return Date(timeIntervalSince1970: TimeInterval(bt.tv_sec))
     }
 
-    static func iso(_ d: Date, fileSafe: Bool = false) -> String {
+    /// Built once: a new DateFormatter per call also built a new time zone object,
+    /// and these calls run on long-lived background loops. DateFormatter is
+    /// thread-safe for formatting on 64-bit macOS.
+    private nonisolated(unsafe) static let isoFormatter = makeFormatter("yyyy-MM-dd'T'HH:mm:ssXXXXX")
+    private nonisolated(unsafe) static let fileSafeFormatter = makeFormatter("yyyy-MM-dd'T'HH-mm-ss")
+
+    private static func makeFormatter(_ format: String) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone.current
-        f.dateFormat = fileSafe ? "yyyy-MM-dd'T'HH-mm-ss" : "yyyy-MM-dd'T'HH:mm:ssXXXXX"
-        return f.string(from: d)
+        f.timeZone = TimeZone.autoupdatingCurrent
+        f.dateFormat = format
+        return f
+    }
+
+    static func iso(_ d: Date, fileSafe: Bool = false) -> String {
+        (fileSafe ? fileSafeFormatter : isoFormatter).string(from: d)
     }
 }

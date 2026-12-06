@@ -626,7 +626,7 @@ final class SystemMetricsCollector: @unchecked Sendable {
         let (selfCPU, share) = measureSelfLoad()
         return SystemSnapshot(uptimeSeconds: uptime, processCount: count,
                               selfCPUPercent: selfCPU, selfShareOfLoad: share,
-                              selfFootprintBytes: selfFootprint())
+                              selfFootprintBytes: Self.selfFootprintBytes())
     }
 
     // MARK: - Self Load (MacTR's own cost)
@@ -689,7 +689,7 @@ final class SystemMetricsCollector: @unchecked Sendable {
     }
 
     /// TASK_VM_INFO phys_footprint — the "Memory" column of Activity Monitor.
-    private func selfFootprint() -> UInt64 {
+    static func selfFootprintBytes() -> UInt64 {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(
             MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)

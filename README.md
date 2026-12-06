@@ -112,6 +112,10 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 
 ## Changelog
 
+### v1.3.24 (2026-12-06)
+- Fix a memory leak — MacTR grew to over 500 MB after two days. The metrics loop now drains its autorelease pool every pass, and log timestamps reuse one date formatter
+- Remove the sustained-load watchlist (the "지속 부하" menu section, notifications, process scanning and the scan-intensity setting); its frequent events were what drove the leak
+
 ### v1.3.23 (2026-12-05)
 - Per-drive I/O labels (Int / Ext) now stay in fixed positions; each value is right-aligned in its own slot instead of the whole line shifting as numbers change width
 
@@ -127,12 +131,6 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 ### v1.3.20 (2026-11-21)
 - Fix the MEMORY breakdown where "Compressed" overlapped its value at 10 GB or more — values are right-aligned, labels shrink only when they would collide
 - Values of 100 GB or more are shown without a decimal (e.g. 128G)
-
-### v1.3.19 (2026-11-21)
-- MacTR itself uses about half the CPU (measured 7.3% → 3.5% of one core)
-- Menu bar icon is redrawn only when the connection state changes; background drawn once and reused; frames drawn directly in panel orientation
-- Disk free space checked every minute, temperature every 5 seconds
-- SYSTEM panel bottom block titled "MacTR Process Load" — CPU as % of one core and % of total system load
 
 Older releases: see [CHANGELOG.md](CHANGELOG.md) for the full release history.
 

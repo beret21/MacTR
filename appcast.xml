@@ -7,6 +7,31 @@
         <language>en</language>
 
         <item>
+            <title>MacTR 1.3.24</title>
+            <sparkle:version>1.3.24</sparkle:version>
+            <sparkle:shortVersionString>1.3.24</sparkle:shortVersionString>
+            <description><![CDATA[
+                <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #333; padding: 8px; }
+                    h3 { font-size: 14px; margin: 8px 0 4px; }
+                    ul { padding-left: 20px; margin: 4px 0; }
+                    li { margin: 2px 0; }
+                </style>
+                <h3>v1.3.24 — memory leak fix</h3>
+                <ul>
+                    <li><b>Fixed a memory leak</b>: MacTR grew to over 500 MB after two days of running. Temporary objects created by the metrics loop are now freed on every pass.</li>
+                    <li>Removed the sustained-load watchlist (the "지속 부하" menu section, its notifications, process scanning and the scan-intensity setting). Its frequent event logging was what drove the leak.</li>
+                </ul>
+            ]]></description>
+            <pubDate>Sun, 06 Dec 2026 20:45:00 +0900</pubDate>
+            <enclosure
+                url="https://github.com/beret21/MacTR/releases/download/v1.3.24/MacTR-1.3.24.zip"
+                sparkle:edSignature="lrR9Bm4HAA+YkL9+w4T99236P3h+/rKfT4rf8QgYULVoezaN0aYkIw0YcBkLmL2Sw9v8NgMX7SAHMpNzv3G2Ag=="
+                length="1795886"
+                type="application/octet-stream"
+            />
+        </item>
+        <item>
             <title>MacTR 1.3.23</title>
             <sparkle:version>1.3.23</sparkle:version>
             <sparkle:shortVersionString>1.3.23</sparkle:shortVersionString>

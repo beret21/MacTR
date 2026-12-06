@@ -2,6 +2,10 @@
 
 Full release history of MacTR, newest first. The README lists only the latest five releases.
 
+### v1.3.24 (2026-12-06)
+- Fix a memory leak — MacTR grew to over 500 MB after two days. The metrics loop now drains its autorelease pool every pass, and log timestamps reuse one date formatter
+- Remove the sustained-load watchlist (the "지속 부하" menu section, notifications, process scanning and the scan-intensity setting); its frequent events were what drove the leak
+
 ### v1.3.23 (2026-12-05)
 - Per-drive I/O labels (Int / Ext) now stay in fixed positions; each value is right-aligned in its own slot instead of the whole line shifting as numbers change width
 

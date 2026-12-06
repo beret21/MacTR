@@ -113,76 +113,64 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         var tempTick = 10    // first pass collects immediately
         var diskTick = 120
         var diskSelection = DiskSelection.selectedUUID
-        var diagTick = 600   // scan immediately on first pass — existing filings are evidence
         while metricsRunning {
-            // Fast metrics every tick
-            let cpu = collector.collectCPU()
-            let mem = collector.collectMemory()
-            let bat = collector.collectBattery()
-            let sys = collector.collectSystem()
-            lock.lock()
-            _cpu = cpu; _mem = mem; _bat = bat; _sys = sys
-            lock.unlock()
-
-            // §4.4/§4.6 — history and watchlist run on the metrics queue, never on the
-            // 0.5s USB render path. Both are counter/state updates plus an append.
-            MetricsLogger.shared.record(cpu: cpu, mem: mem, temp: _temp)
-            Watchlist.shared.observe(cpu: cpu)
-
-            // Slow metrics every 4th tick (~2s). net/diskIO are rates → need a steady interval.
-            slowTick += 1
-            if slowTick >= 4 {
-                let gpu = collector.collectGPU()
-                let net = collector.collectNetwork()
-                let diskIO = collector.collectDiskIO()
+            // One autorelease pool per pass: this loop never returns to the dispatch
+            // queue, so without it every autoreleased temporary (JSON data, formatter
+            // time zones, URL caches) piled up for the life of the process — 500 MB+
+            // after two days in 1.3.23.
+            autoreleasepool {
+                // Fast metrics every tick
+                let cpu = collector.collectCPU()
+                let mem = collector.collectMemory()
+                let bat = collector.collectBattery()
+                let sys = collector.collectSystem()
                 lock.lock()
-                _gpu = gpu; _net = net; _diskIO = diskIO
+                _cpu = cpu; _mem = mem; _bat = bat; _sys = sys
                 lock.unlock()
-                slowTick = 0
-            }
 
-            // Temperature every ~5 s: each read is an IPC round trip per sensor into
-            // the HID event system, and airflow temperature moves slowly.
-            tempTick += 1
-            if tempTick >= 10 {
-                let temp = collector.collectTemperature()
-                lock.lock(); _temp = temp; lock.unlock()
-                tempTick = 0
-            }
+                // §4.4 — history runs on the metrics queue, never on the 0.5s USB render path.
+                MetricsLogger.shared.record(cpu: cpu, mem: mem, temp: _temp)
 
-            // Free space every ~60 s: the important-usage capacity query goes through
-            // the CacheDelete daemon (and logs there) on every call, and free space
-            // changes slowly.
-            // …but immediately when the user picks another volume or a drive comes/goes.
-            diskTick += 1
-            let selection = DiskSelection.selectedUUID
-            lock.lock(); let mountChanged = _diskDirty; _diskDirty = false; lock.unlock()
-            if selection != diskSelection || mountChanged {
-                diskSelection = selection
-                diskTick = 120
-            }
-            if diskTick >= 120 {
-                let disk = collector.collectDisk()
-                lock.lock(); _disk = disk; lock.unlock()
-                diskTick = 0
-            }
+                // Slow metrics every 4th tick (~2s). net/diskIO are rates → need a steady interval.
+                slowTick += 1
+                if slowTick >= 4 {
+                    let gpu = collector.collectGPU()
+                    let net = collector.collectNetwork()
+                    let diskIO = collector.collectDiskIO()
+                    lock.lock()
+                    _gpu = gpu; _net = net; _diskIO = diskIO
+                    lock.unlock()
+                    slowTick = 0
+                }
 
-            // The full process walk is the only expensive periodic operation here
-            // (~7ms for ~850 processes), so it is paced rather than run flat out.
-            // The gate itself is free: saturation comes from the per-core sample above.
-            if ScanScheduler.shared.shouldScan(saturated: cpu.saturatedCount > 0) {
-                Watchlist.shared.observeProcesses()
-            }
+                // Temperature every ~5 s: each read is an IPC round trip per sensor into
+                // the HID event system, and airflow temperature moves slowly.
+                tempTick += 1
+                if tempTick >= 10 {
+                    let temp = collector.collectTemperature()
+                    lock.lock(); _temp = temp; lock.unlock()
+                    tempTick = 0
+                }
 
-            // macOS' own CPU-limit filings — cheap directory listing, checked every
-            // ~5 min. This is pre-adjudicated evidence, so it needs no thresholds.
-            diagTick += 1
-            if diagTick >= 600 {
-                Watchlist.shared.scanDiagnosticReports()
-                diagTick = 0
-            }
+                // Free space every ~60 s: the important-usage capacity query goes through
+                // the CacheDelete daemon (and logs there) on every call, and free space
+                // changes slowly.
+                // …but immediately when the user picks another volume or a drive comes/goes.
+                diskTick += 1
+                let selection = DiskSelection.selectedUUID
+                lock.lock(); let mountChanged = _diskDirty; _diskDirty = false; lock.unlock()
+                if selection != diskSelection || mountChanged {
+                    diskSelection = selection
+                    diskTick = 120
+                }
+                if diskTick >= 120 {
+                    let disk = collector.collectDisk()
+                    lock.lock(); _disk = disk; lock.unlock()
+                    diskTick = 0
+                }
 
-            Thread.sleep(forTimeInterval: 0.5)
+                Thread.sleep(forTimeInterval: 0.5)
+            }
         }
         log("[Metrics] Loop exited (metricsRunning=false)")
     }
