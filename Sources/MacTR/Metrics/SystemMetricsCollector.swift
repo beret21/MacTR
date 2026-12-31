@@ -106,8 +106,13 @@ struct DiskSnapshot: Sendable {
     let freeGB: Double
     /// Startup volume name (e.g. "Macintosh HD").
     var name: String = "Storage"
-    /// Optional second drive chosen in Settings; nil when the option is off.
-    var external: ExternalDisk? = nil
+    /// External drives chosen in Settings, in display order (empty when off).
+    var externals: [ExternalDisk] = []
+    /// First external drive — the single-external layout and existing callers use this.
+    var external: ExternalDisk? {
+        get { externals.first }
+        set { externals = newValue.map { [$0] } ?? [] }
+    }
     var percent: Double { totalGB > 0 ? usedGB / totalGB * 100 : 0 }
 }
 
@@ -138,19 +143,36 @@ struct DiskVolume: Identifiable, Hashable, Sendable {
 /// UUID (stable across remounts and renames); empty = option off. The name is kept only
 /// to tell the user which drive is missing while it is unplugged.
 enum DiskSelection {
+    /// Ordered list of chosen external volumes, stored as [[uuid, name]].
+    static let listKey = "diskVolumes"
+    /// 1.3.21–1.3.24 single-drive keys: still read for migration, and kept equal to the
+    /// first choice so an older build (after a downgrade) still shows one drive.
     static let uuidKey = "diskVolumeUUID"
     static let nameKey = "diskVolumeName"
 
-    static var selectedUUID: String { UserDefaults.standard.string(forKey: uuidKey) ?? "" }
-    static var selectedName: String { UserDefaults.standard.string(forKey: nameKey) ?? "" }
+    struct Choice: Hashable, Sendable { let uuid: String; let name: String }
 
-    static func select(_ volume: DiskVolume?) {
-        if let v = volume, !v.isRoot {
-            UserDefaults.standard.set(v.uuid, forKey: uuidKey)
-            UserDefaults.standard.set(v.name, forKey: nameKey)
+    static var selected: [Choice] {
+        let d = UserDefaults.standard
+        if let raw = d.array(forKey: listKey) as? [[String]] {
+            return raw.compactMap { $0.count == 2 ? Choice(uuid: $0[0], name: $0[1]) : nil }
+        }
+        if let u = d.string(forKey: uuidKey), !u.isEmpty {
+            return [Choice(uuid: u, name: d.string(forKey: nameKey) ?? "")]
+        }
+        return []
+    }
+
+    /// Changes whenever the selection changes (the metrics loop re-measures on it).
+    static var signature: String { selected.map(\.uuid).joined(separator: ",") }
+
+    static func setSelected(_ list: [Choice]) {
+        let d = UserDefaults.standard
+        d.set(list.map { [$0.uuid, $0.name] }, forKey: listKey)
+        if let first = list.first {
+            d.set(first.uuid, forKey: uuidKey); d.set(first.name, forKey: nameKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: uuidKey)
-            UserDefaults.standard.removeObject(forKey: nameKey)
+            d.removeObject(forKey: uuidKey); d.removeObject(forKey: nameKey)
         }
     }
 
@@ -190,11 +212,11 @@ struct NetworkSnapshot: Sendable {
 struct DiskIOSnapshot: Sendable {
     let readBytesPerSec: Double
     let writeBytesPerSec: Double
-    /// Per-drive split, filled only while an external disk is selected in Settings.
+    /// Per-drive split, filled only while external disks are selected in Settings.
     var perDrive: DiskIOSplit? = nil
 }
 
-/// Read/write rates of the startup drive and the selected external drive.
+/// Read/write rates of the startup drive and of the selected external drives (summed).
 struct DiskIOSplit: Sendable {
     let internalRead: Double
     let internalWrite: Double
@@ -252,7 +274,8 @@ final class SystemMetricsCollector: @unchecked Sendable {
     /// Physical drives (IOBlockStorageDriver registry IDs) behind "/" and the selected
     /// external volume — refreshed by collectDisk(), used by collectDiskIO() for the split.
     private var rootIODriverID: UInt64?
-    private var extIODriverID: UInt64?
+    /// Physical drives of the chosen external volumes (several volumes can share one).
+    private var extIODriverIDs: Set<UInt64> = []
     private var prevDriverBytes: [UInt64: (read: UInt64, write: UInt64)] = [:]
 
     // Previous swap counters for activity rate calculation
@@ -505,18 +528,21 @@ final class SystemMetricsCollector: @unchecked Sendable {
     func collectDisk() -> DiskSnapshot {
         var snap = measureVolume(path: "/")
         snap.name = Self.rootVolumeName()
-        extIODriverID = nil
-        let wanted = DiskSelection.selectedUUID
+        extIODriverIDs = []
+        let wanted = DiskSelection.selected
         if !wanted.isEmpty {
             if rootIODriverID == nil { rootIODriverID = Self.blockDriverID(forPath: "/") }
-            if let vol = DiskSelection.availableVolumes().first(where: { $0.uuid == wanted }) {
-                extIODriverID = Self.blockDriverID(forPath: vol.path)
-                let m = measureVolume(path: vol.path)
-                snap.external = ExternalDisk(name: vol.name, mounted: true,
-                                             totalGB: m.totalGB, usedGB: m.usedGB, freeGB: m.freeGB)
-            } else {
-                let saved = DiskSelection.selectedName
-                snap.external = ExternalDisk(name: saved.isEmpty ? "External" : saved, mounted: false)
+            let mounted = DiskSelection.availableVolumes()
+            for choice in wanted {
+                if let vol = mounted.first(where: { $0.uuid == choice.uuid }) {
+                    if let id = Self.blockDriverID(forPath: vol.path) { extIODriverIDs.insert(id) }
+                    let m = measureVolume(path: vol.path)
+                    snap.externals.append(ExternalDisk(name: vol.name, mounted: true,
+                                                       totalGB: m.totalGB, usedGB: m.usedGB, freeGB: m.freeGB))
+                } else {
+                    snap.externals.append(ExternalDisk(
+                        name: choice.name.isEmpty ? "External" : choice.name, mounted: false))
+                }
             }
         }
         return snap
@@ -793,10 +819,10 @@ final class SystemMetricsCollector: @unchecked Sendable {
             let wb = stats["Bytes (Write)"] as? UInt64 ?? 0
             totalRead += rb
             totalWrite += wb
-            if extIODriverID != nil {
+            if !extIODriverIDs.isEmpty {
                 var id: UInt64 = 0
                 IORegistryEntryGetRegistryEntryID(service, &id)
-                if id == extIODriverID || id == rootIODriverID { driverBytes[id] = (rb, wb) }
+                if extIODriverIDs.contains(id) || id == rootIODriverID { driverBytes[id] = (rb, wb) }
             }
         }
 
@@ -817,7 +843,7 @@ final class SystemMetricsCollector: @unchecked Sendable {
 
         // Per-drive split (only while an external disk is selected)
         var split: DiskIOSplit? = nil
-        if let ext = extIODriverID, let root = rootIODriverID, let prevTime = prevDiskTime {
+        if !extIODriverIDs.isEmpty, let root = rootIODriverID, let prevTime = prevDiskTime {
             let elapsed = now.timeIntervalSince(prevTime)
             func rate(_ id: UInt64) -> (Double, Double) {
                 guard elapsed > 0, let cur = driverBytes[id], let old = prevDriverBytes[id],
@@ -825,7 +851,11 @@ final class SystemMetricsCollector: @unchecked Sendable {
                 return (Double(cur.read - old.read) / elapsed, Double(cur.write - old.write) / elapsed)
             }
             let (ir, iw) = rate(root)
-            let (er, ew) = rate(ext)
+            // Ext = all chosen external drives together (the root drive is never counted twice).
+            var er = 0.0, ew = 0.0
+            for id in extIODriverIDs where id != root {
+                let (r, w) = rate(id); er += r; ew += w
+            }
             split = DiskIOSplit(internalRead: ir, internalWrite: iw,
                                 externalRead: er, externalWrite: ew)
         }

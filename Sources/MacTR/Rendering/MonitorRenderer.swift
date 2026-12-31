@@ -112,7 +112,7 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         var slowTick = 0
         var tempTick = 10    // first pass collects immediately
         var diskTick = 120
-        var diskSelection = DiskSelection.selectedUUID
+        var diskSelection = DiskSelection.signature
         while metricsRunning {
             // One autorelease pool per pass: this loop never returns to the dispatch
             // queue, so without it every autoreleased temporary (JSON data, formatter
@@ -157,7 +157,7 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
                 // changes slowly.
                 // …but immediately when the user picks another volume or a drive comes/goes.
                 diskTick += 1
-                let selection = DiskSelection.selectedUUID
+                let selection = DiskSelection.signature
                 lock.lock(); let mountChanged = _diskDirty; _diskDirty = false; lock.unlock()
                 if selection != diskSelection || mountChanged {
                     diskSelection = selection
@@ -175,11 +175,37 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         log("[Metrics] Loop exited (metricsRunning=false)")
     }
 
-    /// Render with fully simulated data (for screenshots — no real system info)
+    /// Fixed clock for simulated renders, so snapshots are reproducible.
+    /// 2026-12-06 14:30:15 +09:00.
+    static let simulatedNow = Date(timeIntervalSince1970: 1_796_535_015)
+    private var clockOverride: Date?
+    static let diskCycleSeconds: TimeInterval = 5
+    /// Core rows for simulated renders (real renders read CoreTopology).
+    private var simRows: [(index: Int, label: String, isEfficiency: Bool)]?
+
+    /// Render with fully simulated data (for screenshots — no real system info).
+    /// Deterministic: values come from SplitMix64 with a fixed seed and the clock is
+    /// fixed, so the same arguments always give the same image (golden snapshots for
+    /// the Rust port compare against these pixels).
     func renderSimulated(coreCount: Int) -> CGImage? {
-        let fakeCores = (0..<coreCount).map { _ in Double.random(in: 5...95) }
-        let simPCount = max(coreCount - 2, coreCount * 3 / 4)
+        var rng = SplitMix64(seed: SplitMix64.snapshotSeed)
+        clockOverride = MonitorRenderer.simulatedNow
+        defer { clockOverride = nil }
+        netRxHistory = []; netTxHistory = []; diskReadHistory = []
+        diskWriteHistory = []; swapInHistory = []; swapOutHistory = []
+        let fakeCores = (0..<coreCount).map { _ in rng.uniform(5, 95) }
+        // --ultra: top-end Mac Studio (M5 Ultra, Apple spec 2026-08): 12 super +
+        // 24 performance cores, 80-core GPU, 512GB memory, 16TB SSD.
+        let ultra = ProcessInfo.processInfo.arguments.contains("--ultra")
+        // Ultra-class parts carry a third of their cores in the first cluster
+        // (M2 Ultra 16P + 8E, M5 Ultra 12 super + 24 performance).
+        let simPCount = (ultra || coreCount >= 24) ? coreCount * 2 / 3
+                                                   : max(coreCount - 2, coreCount * 3 / 4)
         let simECount = max(coreCount - simPCount, 0)
+        let firstPrefix = ultra ? "S" : "E"
+        simRows = (0..<simECount).map { (index: $0, label: "\(firstPrefix)\($0 + 1)", isEfficiency: !ultra) }
+            + (0..<simPCount).map { (index: simECount + $0, label: "P\($0 + 1)", isEfficiency: false) }
+        defer { simRows = nil }
         let simESlice = fakeCores.prefix(simECount)
         let simPSlice = fakeCores.dropFirst(simECount)
         let cpu = CPUSnapshot(perCore: fakeCores,
@@ -193,8 +219,8 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
                               coreHighLoadSince: [:])
         let gb: UInt64 = 1024 * 1024 * 1024
         let mem = MemorySnapshot(
-            total: 32 * gb, active: 8 * gb, wired: 4 * gb,
-            compressed: 2 * gb, available: 18 * gb,
+            total: (ultra ? 512 : 32) * gb, active: (ultra ? 128 : 8) * gb, wired: (ultra ? 64 : 4) * gb,
+            compressed: (ultra ? 16 : 2) * gb, available: (ultra ? 300 : 18) * gb,
             swapUsed: 512 * 1024 * 1024, swapTotal: 4 * gb,
             swapInPerSec: 5_000_000, swapOutPerSec: 12_000_000,  // → red, visible snapshot
             swapAvailable: true, pressure: 1)
@@ -202,30 +228,42 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         let sys = SystemSnapshot(uptimeSeconds: 86400 + 7200 + 1800, processCount: 412,
                                  selfCPUPercent: 1.8, selfShareOfLoad: 4,
                                  selfFootprintBytes: 92 * 1_048_576)
-        var disk = DiskSnapshot(totalGB: 1000, usedGB: 420, freeGB: 580, name: "Macintosh HD")
-        if ProcessInfo.processInfo.arguments.contains("--external") {
+        var disk = ultra ? DiskSnapshot(totalGB: 16000, usedGB: 6200, freeGB: 9800, name: "Macintosh HD")
+            : DiskSnapshot(totalGB: 1000, usedGB: 420, freeGB: 580, name: "Macintosh HD")
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--external") {
             disk.external = ExternalDisk(name: "Extender", mounted: true,
                                          totalGB: 500, usedGB: 110, freeGB: 390)
         }
-        let simSplit = disk.external == nil ? nil
+        // --externals N (2 or 3): several external drives; the third is unplugged
+        // (3 shows the cycling layout).
+        if let i = args.firstIndex(of: "--externals"), i + 1 < args.count, let n = Int(args[i + 1]) {
+            let samples = [
+                ExternalDisk(name: "Extender", mounted: true, totalGB: 500, usedGB: 110, freeGB: 390),
+                ExternalDisk(name: "Photo Archive", mounted: true, totalGB: 4000, usedGB: 3300, freeGB: 700),
+                ExternalDisk(name: "Time Machine", mounted: false, totalGB: 0, usedGB: 0, freeGB: 0),
+            ]
+            disk.externals = Array(samples.prefix(max(0, min(n, 3))))
+        }
+        let simSplit = disk.externals.isEmpty ? nil
             : DiskIOSplit(internalRead: 12_400_000, internalWrite: 7_100_000,
                           externalRead: 2_600_000, externalWrite: 900_000)
         let net = NetworkSnapshot(rxBytesPerSec: 2_500_000, txBytesPerSec: 350_000)
         let diskIO = DiskIOSnapshot(readBytesPerSec: 15_000_000, writeBytesPerSec: 8_000_000,
                                     perDrive: simSplit)
         let temp = TemperatureSnapshot(cpuTemp: 52, gpuTemp: 45, thermalState: 0)
-        let gpu = GPUSnapshot(name: "Apple GPU", cores: 30,
+        let gpu = GPUSnapshot(name: "Apple GPU", cores: ultra ? 80 : 30,
                               deviceUtil: 12, rendererUtil: 8, tilerUtil: 5,
                               memUsedMB: 1280, memAllocMB: 2560)
 
-        // Fill sparklines with random history
+        // Fill sparklines with (seeded) pseudo-random history
         for _ in 0..<sparklineSize {
-            pushSample(&netRxHistory, Double.random(in: 500_000...5_000_000))
-            pushSample(&netTxHistory, Double.random(in: 100_000...800_000))
-            pushSample(&diskReadHistory, Double.random(in: 1_000_000...30_000_000))
-            pushSample(&diskWriteHistory, Double.random(in: 500_000...15_000_000))
-            pushSample(&swapInHistory, Double.random(in: 1_000_000...20_000_000))
-            pushSample(&swapOutHistory, Double.random(in: 2_000_000...40_000_000))
+            pushSample(&netRxHistory, rng.uniform(500_000, 5_000_000))
+            pushSample(&netTxHistory, rng.uniform(100_000, 800_000))
+            pushSample(&diskReadHistory, rng.uniform(1_000_000, 30_000_000))
+            pushSample(&diskWriteHistory, rng.uniform(500_000, 15_000_000))
+            pushSample(&swapInHistory, rng.uniform(1_000_000, 20_000_000))
+            pushSample(&swapOutHistory, rng.uniform(2_000_000, 40_000_000))
         }
 
         let w = Layout.width, h = Layout.height
@@ -240,7 +278,7 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         renderGPU(ctx, gpu: gpu, temp: temp, net: net)
         renderMemory(ctx, mem: mem)
         renderDisk(ctx, disk: disk, diskIO: diskIO)
-        renderSystem(ctx, bat: bat, sys: sys)
+        renderSystem(ctx, bat: bat, sys: sys, loadAvg: cpu.loadAvg)
         return ctx.makeImage()
     }
 
@@ -318,7 +356,7 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         renderGPU(ctx, gpu: gpu, temp: temp, net: net)
         renderMemory(ctx, mem: mem)
         renderDisk(ctx, disk: disk, diskIO: diskIO)
-        renderSystem(ctx, bat: bat, sys: sys)
+        renderSystem(ctx, bat: bat, sys: sys, loadAvg: cpu.loadAvg)
 
         let image = ctx.makeImage()
         ctx.restoreGState()
@@ -336,19 +374,23 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         Draw.panel(ctx, x: x, y: py, w: pw, h: ph, accent: Color.blue)
         Draw.text(ctx, "CPU", x: x + 20, y: py + 14, font: Fonts.system(24, weight: .bold), color: Color.blue)
         // Arc gauge
-        let gcx = x + 100, gcy = py + 138
+        // Many-core grid mode gives the gauge less room so the core boxes get it.
+        let rows = simRows ?? CoreTopology.displayRows()
+        let gridMode = rows.count > Self.coreGridThreshold
+        let gRadius = gridMode ? 52 : 70
+        let gcx = gridMode ? x + 74 : x + 100, gcy = gridMode ? py + 130 : py + 138
         // Arc length = mean (utilization gauge), COLOR = distribution-based severity.
         // The mean alone cannot express saturation: 2 of 10 cores pegged moves it by
         // at most 20pp, so a mean-colored arc stays green through a chronic stall (§2-B).
         let cpuSev = cpu.severity()
-        Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: 70,
+        Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: gRadius,
                       percent: cpu.total,
                       color: Color.forSeverity(cpuSev),
-                      colorDark: Color.forSeverityDark(cpuSev), thickness: 13)
+                      colorDark: Color.forSeverityDark(cpuSev), thickness: gridMode ? 11 : 13)
         Draw.centeredText(ctx, String(format: "%.0f", cpu.total),
-                          cx: gcx, y: gcy - 28,
-                          font: Fonts.system(50, weight: .bold), color: Color.textW)
-        Draw.centeredText(ctx, "%", cx: gcx, y: gcy + 24,
+                          cx: gcx, y: gcy - (gridMode ? 22 : 28),
+                          font: Fonts.system(gridMode ? 40 : 50, weight: .bold), color: Color.textW)
+        Draw.centeredText(ctx, "%", cx: gcx, y: gcy + (gridMode ? 18 : 24),
                           font: Fonts.system(20), color: Color.textS)
 
         // Per-core bars — E-cores first, then P-cores, shifted down half a row
@@ -358,7 +400,10 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         let bottomLimit = py + ph - 96
         let fontSize: CGFloat = coreCount > 16 ? 12 : (coreCount > 10 ? 14 : 16)
         let barH = coreCount > 16 ? 8 : (coreCount > 10 ? 10 : 10)
-        let spacing = min(36, (bottomLimit - py - 18) / max(coreCount, 1))
+        // The first row sits half a row down, so n rows need (n - ½) spacings plus one
+        // label height. Dividing by n alone dropped the last core at 16 cores.
+        let spacing = min(36, Int(Double(bottomLimit - py - 18 - Int(fontSize))
+                                  / max(Double(coreCount) - 0.5, 1)))
         let startY = py + 18 + spacing / 2  // shifted down half a row
 
         let pCoreCount = cpu.pCoreCount
@@ -369,7 +414,11 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         // this renders correctly on any Apple Silicon part regardless of how its
         // clusters are ordered. Display order (E rows first) stays a presentation
         // choice and is kept separate from where the cores actually live.
-        let rows = CoreTopology.displayRows()
+        if gridMode {
+            let gx = x + 148
+            renderCoreGrid(ctx, rows: rows, cpu: cpu, x: gx, y: py + 18,
+                           w: x + pw - 20 - gx, bottom: bottomLimit)
+        } else {
         for (row, entry) in rows.enumerated() {
             let by = startY + row * spacing
             if by + Int(fontSize) > bottomLimit { break }
@@ -405,6 +454,7 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
                           color: chronic ? Color.red : Color.orange)
             }
         }
+        }
 
         // Airflow temperature + Load average at panel bottom
         let bottomY = py + ph - 92
@@ -421,6 +471,86 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         Draw.text(ctx, String(format: "Load  %.1f / %.1f / %.1f", l1, l5, l15),
                   x: x + 16, y: bottomY + 38,
                   font: Fonts.system(18), color: Color.textD)
+    }
+
+    /// Above this many cores one row per core no longer fits the panel height
+    /// (32 rows → 10px per row under a 12pt label), so the cores switch to a grid.
+    static let coreGridThreshold = 20
+
+    /// Many-core layout (Ultra-class chips): one small box per core, grouped by
+    /// core type. Each box carries the same three cues as a bar — severity color,
+    /// fill height = usage, and the number — so it still reads without color.
+    /// A core under sustained load gets an outline in place of the duration text.
+    private func renderCoreGrid(_ ctx: CGContext,
+                                rows: [(index: Int, label: String, isEfficiency: Bool)],
+                                cpu: CPUSnapshot, x: Int, y: Int, w: Int, bottom: Int) {
+        // Group consecutive rows by label prefix (E/P, or S/P on newer parts).
+        var groups: [(prefix: String, isEff: Bool, items: [(index: Int, label: String, isEfficiency: Bool)])] = []
+        for r in rows {
+            let prefix = String(r.label.prefix { $0.isLetter })
+            if let last = groups.last, last.prefix == prefix { groups[groups.count - 1].items.append(r) }
+            else { groups.append((prefix, r.isEfficiency, [r])) }
+        }
+        let headerH = 22, groupGap = 2, boxGap = 4
+        let availH = bottom - y - groups.count * (headerH + groupGap)
+        // Column count that gives the largest boxes (by their shorter side), with a
+        // preference for counts that fill every row — 12/24 cores in 6 columns
+        // read better than in 5 with ragged last rows.
+        var cols = 4, best = 0.0
+        for c in 3...12 {
+            let rowsNeeded = groups.reduce(0) { $0 + ($1.items.count + c - 1) / c }
+            let bw = (w + boxGap) / c - boxGap
+            let bh = availH / max(rowsNeeded, 1) - boxGap
+            let even = groups.allSatisfy { $0.items.count % c == 0 }
+            let score = Double(min(bw, bh)) * (even ? 1 : 0.85)
+            if score > best { best = score; cols = c }
+        }
+        let rowsNeeded = groups.reduce(0) { $0 + ($1.items.count + cols - 1) / cols }
+        let cellW = (w + boxGap) / cols
+        let boxW = cellW - boxGap
+        let boxH = min(availH / max(rowsNeeded, 1) - boxGap, boxW * 13 / 10)
+        let numFont = Fonts.system(boxH >= 26 ? 14 : 11, weight: .semibold)
+
+        var cy = y
+        for g in groups {
+            let first = g.items.first!.label, last = g.items.last!.label
+            Draw.text(ctx, "\(first)–\(last)", x: x, y: cy,
+                      font: Fonts.system(16, weight: .semibold),
+                      color: g.isEff ? Color.cyan : Color.textS)
+            cy += headerH
+            for (i, entry) in g.items.enumerated() {
+                let bx = x + (i % cols) * cellW
+                let by = cy + (i / cols) * (boxH + boxGap)
+                let pct = entry.index < cpu.perCore.count ? min(max(cpu.perCore[entry.index], 0), 100) : 0
+                let rect = CGRect(x: bx, y: by, width: boxW, height: boxH)
+                ctx.setFillColor(Color.barBG)
+                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+                ctx.fillPath()
+                let fh = CGFloat(boxH) * pct / 100
+                if fh > 0 {
+                    ctx.saveGState()
+                    ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+                    ctx.clip()
+                    ctx.setFillColor(Color.forPercentDark(pct))
+                    ctx.fill(CGRect(x: CGFloat(bx), y: CGFloat(by) + CGFloat(boxH) - fh,
+                                    width: CGFloat(boxW), height: fh))
+                    ctx.restoreGState()
+                }
+                if let dur = cpu.highLoadDuration(entry.index) {
+                    let chronic = dur >= CPUThresholds.chronic
+                    ctx.setStrokeColor(chronic ? Color.red : Color.orange)
+                    ctx.setLineWidth(chronic ? 2 : 1.5)
+                    ctx.addPath(CGPath(roundedRect: rect.insetBy(dx: 1, dy: 1),
+                                       cornerWidth: 4, cornerHeight: 4, transform: nil))
+                    ctx.strokePath()
+                }
+                Draw.centeredText(ctx, String(format: "%.0f", pct),
+                                  cx: bx + boxW / 2, y: by + (boxH - (boxH >= 26 ? 17 : 13)) / 2,
+                                  font: numFont, color: Color.forPercent(pct))
+            }
+            let rowsUsed = (g.items.count + cols - 1) / cols
+            cy += rowsUsed * (boxH + boxGap) + groupGap
+        }
     }
 
     // MARK: - GPU Panel
@@ -440,7 +570,11 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         }
 
         // Arc gauge
-        let gcx = x + 100, gcy = py + 138
+        // Many-core grid mode gives the gauge less room so the core boxes get it.
+        let rows = simRows ?? CoreTopology.displayRows()
+        let gridMode = rows.count > Self.coreGridThreshold
+        let gRadius = gridMode ? 52 : 70
+        let gcx = gridMode ? x + 74 : x + 100, gcy = gridMode ? py + 130 : py + 138
         Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: 70,
                       percent: Double(gpu.deviceUtil),
                       color: Color.magenta, colorDark: Color.magentaD, thickness: 13)
@@ -532,7 +666,11 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
 
         // Arc gauge — length = used% (utilization gauge), COLOR = macOS memory pressure.
         // A Mac using RAM as cache (high used%, low pressure) is healthy → stays green.
-        let gcx = x + 100, gcy = py + 138
+        // Many-core grid mode gives the gauge less room so the core boxes get it.
+        let rows = simRows ?? CoreTopology.displayRows()
+        let gridMode = rows.count > Self.coreGridThreshold
+        let gRadius = gridMode ? 52 : 70
+        let gcx = gridMode ? x + 74 : x + 100, gcy = gridMode ? py + 130 : py + 138
         Draw.arcGauge(ctx, cx: gcx, cy: gcy, radius: 70,
                       percent: pct,
                       color: Color.forPressure(mem.pressure),
@@ -638,7 +776,17 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         Draw.text(ctx, "DISK", x: x + 20, y: py + 14,
                   font: Fonts.system(24, weight: .bold), color: Color.orange)
 
-        if let ext = disk.external {
+        // External drives: 1 → two gauge rows; 2 → one list row per drive;
+        // 3+ → the second gauge row cycles through them every diskCycleSeconds.
+        var cycled: (ext: ExternalDisk, pos: Int, count: Int)?
+        if disk.externals.count >= 3 {
+            let n = disk.externals.count
+            let pos = Int(Date().timeIntervalSince1970 / Self.diskCycleSeconds) % n
+            cycled = (disk.externals[pos], pos, n)
+        }
+        if disk.externals.count == 2 {
+            renderDriveList(ctx, x: x, top: py + 50, bottom: py + Layout.panelHeight - 126, disk: disk)
+        } else if let ext = cycled?.ext ?? disk.external {
             // Two drives: one compact row each (small gauge + name/total + Used/Free).
             renderVolumeRow(ctx, x: x, y: py + 52, name: disk.name, mounted: true,
                             percent: disk.percent, totalGB: disk.totalGB,
@@ -648,6 +796,16 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
             renderVolumeRow(ctx, x: x, y: py + 200, name: ext.name, mounted: ext.mounted,
                             percent: ext.percent, totalGB: ext.totalGB,
                             usedGB: ext.usedGB, freeGB: ext.freeGB)
+            if let c = cycled {
+                // Page dots under the external gauge: which drive of how many.
+                let dot = 8, gap = 8
+                let rowW = c.count * dot + (c.count - 1) * gap
+                let dx0 = x + 72 - rowW / 2
+                for i in 0..<c.count {
+                    ctx.setFillColor(i == c.pos ? Color.orange : Color.barBG)
+                    ctx.fillEllipse(in: CGRect(x: dx0 + i * (dot + gap), y: py + 322, width: dot, height: dot))
+                }
+            }
         } else {
             let dpct = disk.percent
             Draw.text(ctx, String(format: "%.0f GB", disk.totalGB), x: x + pw - 85, y: py + 16,
@@ -741,6 +899,47 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         return "0"
     }
 
+    /// Internal + two external drives: one compact row per drive —
+    /// name and usage % on top, a usage bar, then used / total and free space.
+    private func renderDriveList(_ ctx: CGContext, x: Int, top: Int, bottom: Int, disk: DiskSnapshot) {
+        let pw = Layout.panelWidth
+        let rx = x + 20, rw = pw - 40
+        let fmt: (Double) -> String = { gb in
+            gb >= 1000 ? String(format: "%.1f TB", gb / 1000) : String(format: "%.0f GB", gb)
+        }
+        var drives: [(name: String, mounted: Bool, pct: Double, total: Double, used: Double, free: Double)] =
+            [(disk.name, true, disk.percent, disk.totalGB, disk.usedGB, disk.freeGB)]
+        for e in disk.externals {
+            drives.append((e.name, e.mounted, e.percent, e.totalGB, e.usedGB, e.freeGB))
+        }
+        let rowH = (bottom - top) / drives.count
+        for (i, d) in drives.enumerated() {
+            let y = top + i * rowH
+            if i > 0 {
+                Draw.line(ctx, from: CGPoint(x: x + 12, y: y - 6),
+                          to: CGPoint(x: x + pw - 12, y: y - 6), color: Color.border)
+            }
+            let pctText = d.mounted ? String(format: "%.0f%%", d.pct) : "Not connected"
+            let pctFont = d.mounted ? Fonts.system(22, weight: .bold) : Fonts.system(17)
+            let pctW = Draw.textWidth(pctText, font: pctFont)
+            var label = d.name
+            let nameFont = Fonts.system(19, weight: .medium)
+            while label.count > 1 && Draw.textWidth(label, font: nameFont) > rw - pctW - 10 {
+                label = String(label.dropLast(2)) + "…"
+            }
+            Draw.text(ctx, label, x: rx, y: y + 2, font: nameFont,
+                      color: d.mounted ? Color.textL : Color.orange)
+            Draw.rightText(ctx, pctText, rightX: rx + rw, y: y + (d.mounted ? 0 : 3), font: pctFont,
+                           color: d.mounted ? Color.forPercent(d.pct) : Color.textD)
+            guard d.mounted else { continue }
+            Draw.bar(ctx, x: rx, y: y + 30, w: rw, h: 10, percent: d.pct, color: Color.forPercent(d.pct))
+            Draw.text(ctx, "\(fmt(d.used)) / \(fmt(d.total))", x: rx, y: y + 46,
+                      font: Fonts.system(16), color: Color.textS)
+            Draw.rightText(ctx, "Free \(fmt(d.free))", rightX: rx + rw, y: y + 46,
+                           font: Fonts.system(16), color: Color.textD)
+        }
+    }
+
     /// One drive in the two-drive DISK layout, 130 px tall starting at `y`.
     private func renderVolumeRow(_ ctx: CGContext, x: Int, y: Int, name: String, mounted: Bool,
                                  percent: Double, totalGB: Double, usedGB: Double, freeGB: Double) {
@@ -801,7 +1000,8 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
 
     // MARK: - System Panel
 
-    private func renderSystem(_ ctx: CGContext, bat: BatterySnapshot, sys: SystemSnapshot) {
+    private func renderSystem(_ ctx: CGContext, bat: BatterySnapshot, sys: SystemSnapshot,
+                              loadAvg: (Double, Double, Double)) {
         let x = Layout.panelX(4)
         let pw = Layout.panelWidth
         let py = Layout.panelY
@@ -813,19 +1013,19 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         // Clock
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        let timeStr = formatter.string(from: Date())
+        let timeStr = formatter.string(from: clockOverride ?? Date())
         Draw.text(ctx, timeStr, x: x + 16, y: py + 48,
                   font: Fonts.system(56, weight: .medium), color: Color.textW)
 
         // Date
         formatter.locale = Locale(identifier: "en_US")
         formatter.dateFormat = "yyyy-MM-dd"
-        let dateStr = formatter.string(from: Date())
+        let dateStr = formatter.string(from: clockOverride ?? Date())
         Draw.text(ctx, dateStr, x: x + 20, y: py + 130,
                   font: Fonts.system(24), color: Color.textS)
 
         formatter.dateFormat = "EEEE"
-        let dayStr = formatter.string(from: Date())
+        let dayStr = formatter.string(from: clockOverride ?? Date())
         Draw.text(ctx, dayStr, x: x + 20, y: py + 160,
                   font: Fonts.system(20), color: Color.textL)
 
@@ -857,9 +1057,9 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
                   font: Fonts.system(19), color: Color.textS)
         ry += 32
 
-        // Load average (from CPU — re-collect quickly)
-        var loadavg: [Double] = [0, 0, 0]
-        getloadavg(&loadavg, 3)
+        // Load average — from the CPU snapshot (collectCPU already calls getloadavg),
+        // so simulated renders show their fixed values.
+        let loadavg = [loadAvg.0, loadAvg.1, loadAvg.2]
         Draw.text(ctx, "Load Avg", x: rx, y: ry,
                   font: Fonts.system(19), color: Color.textL)
         Draw.rightText(ctx, String(format: "%.1f / %.1f / %.1f", loadavg[0], loadavg[1], loadavg[2]),
@@ -906,5 +1106,24 @@ final class MonitorRenderer: FrameRenderer, @unchecked Sendable {
         Draw.rightText(ctx, String(format: "%.0f MB", Double(sys.selfFootprintBytes) / 1_048_576),
                        rightX: rx + rw, y: memY,
                        font: selfFont, color: Color.textS)
+    }
+}
+
+/// Small deterministic PRNG (SplitMix64, Steele et al. 2014). Used only for simulated
+/// snapshots; the Rust port implements the identical sequence.
+struct SplitMix64 {
+    static let snapshotSeed: UInt64 = 0x4D61_6354_5200_0001   // "MacTR" + 1
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+    /// Uniform in [lo, hi): top 53 bits → [0, 1).
+    mutating func uniform(_ lo: Double, _ hi: Double) -> Double {
+        lo + Double(next() >> 11) * (1.0 / 9_007_199_254_740_992.0) * (hi - lo)
     }
 }

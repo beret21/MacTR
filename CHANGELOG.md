@@ -2,6 +2,13 @@
 
 Full release history of MacTR, newest first. The README lists only the latest five releases.
 
+### v1.3.25 (2026-12-31)
+- CPU panels with more than 20 cores show each core as a small box (fill height and color for load, number inside) instead of a bar, with a smaller gauge to make room — fits up to the 36-core M5 Ultra
+- Pick any number of external disks (Settings › Display › Disk, checkboxes in the order you pick them): one shows as a gauge, two as a list, three or more take turns every 5 seconds with page dots. Disk names are always shown
+- The Ext I/O rate is the total of all selected external drives
+- Fix the last core row being cut off at 16 cores
+- The external disk chosen in 1.3.24 is kept
+
 ### v1.3.24 (2026-12-06)
 - Fix a memory leak — MacTR grew to over 500 MB after two days. The metrics loop now drains its autorelease pool every pass, and log timestamps reuse one date formatter
 - Remove the sustained-load watchlist (the "지속 부하" menu section, notifications, process scanning and the scan-intensity setting); its frequent events were what drove the leak

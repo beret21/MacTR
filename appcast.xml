@@ -7,6 +7,34 @@
         <language>en</language>
 
         <item>
+            <title>MacTR 1.3.25</title>
+            <sparkle:version>1.3.25</sparkle:version>
+            <sparkle:shortVersionString>1.3.25</sparkle:shortVersionString>
+            <description><![CDATA[
+                <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #333; padding: 8px; }
+                    h3 { font-size: 14px; margin: 8px 0 4px; }
+                    ul { padding-left: 20px; margin: 4px 0; }
+                    li { margin: 2px 0; }
+                </style>
+                <h3>v1.3.25 — many-core layout, multiple external disks</h3>
+                <ul>
+                    <li>With more than 20 CPU cores, each core is shown as a small box (fill and color for load, number inside), so the 36-core M5 Ultra fits.</li>
+                    <li>Pick any number of external disks (Settings › Display › Disk): one shows as a gauge, two as a list, three or more take turns every 5 seconds. Disk names are always shown.</li>
+                    <li>The Ext I/O rate is the total of all selected external drives.</li>
+                    <li>Fixed the last core row being cut off at 16 cores.</li>
+                    <li>The external disk you chose in 1.3.24 is kept.</li>
+                </ul>
+            ]]></description>
+            <pubDate>Thu, 31 Dec 2026 19:10:00 +0900</pubDate>
+            <enclosure
+                url="https://github.com/beret21/MacTR/releases/download/v1.3.25/MacTR-1.3.25.zip"
+                sparkle:edSignature="wOLEIgC8+vkyreUt8hpXZrvG0coWtEakpBPRBEBHcjJhZsGwMJYI0KLlpvzlQ7KtJEdS55P5kUXWeRTIEJBeDw=="
+                length="1811556"
+                type="application/octet-stream"
+            />
+        </item>
+        <item>
             <title>MacTR 1.3.24</title>
             <sparkle:version>1.3.24</sparkle:version>
             <sparkle:shortVersionString>1.3.24</sparkle:shortVersionString>

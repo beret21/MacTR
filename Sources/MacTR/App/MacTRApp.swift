@@ -390,7 +390,21 @@ private func runCLI() {
         return
     }
 
-    if isTest {
+    if let simCores = parseFlag(args, flag: "--simulate") {
+        // Show a simulated frame on the LCD (layout review, e.g. --simulate 36 --ultra).
+        // Re-rendered every frame so time-based parts (disk cycling) move on the LCD.
+        let renderer = MonitorRenderer()
+        log("[*] Simulated \(simCores) cores (press Ctrl+C to stop)")
+        signal(SIGINT, SIG_DFL)
+        while true {
+            if let image = renderer.renderSimulated(coreCount: Int(simCores)),
+               let jpeg = JPEGEncoder.encode(image, brightness: brightness, rotate: rotate) {
+                do { try LYProtocol.sendFrame(device: device, jpegData: jpeg) }
+                catch { log("[ERROR] \(error)"); return }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    } else if isTest {
         guard let jpeg = makeTestJPEG(width: info.width, height: info.height) else {
             log("[ERROR] Failed to create test image")
             return

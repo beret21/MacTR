@@ -10,7 +10,7 @@ struct SettingsView: View {
     @Bindable var state: AppState
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var diskVolumes: [DiskVolume] = []
-    @State private var diskUUID = DiskSelection.selectedUUID
+    @State private var diskChoices = DiskSelection.selected
 
     var body: some View {
         TabView {
@@ -95,26 +95,21 @@ struct SettingsView: View {
             }
 
             Section("Disk") {
-                Picker("외장 디스크", selection: $diskUUID) {
-                    Text("표시 안 함").tag("")
-                    ForEach(diskVolumes.filter { !$0.isRoot }) { vol in
-                        Text(diskLabel(vol)).tag(vol.uuid)
-                    }
-                    // Chosen drive is unplugged: keep it selectable so the choice survives.
-                    if !diskUUID.isEmpty, !diskVolumes.contains(where: { $0.uuid == diskUUID }) {
-                        Text("\(DiskSelection.selectedName) (연결 안 됨)").tag(diskUUID)
-                    }
+                // Checkbox per external volume; display order = order of choosing.
+                ForEach(diskVolumes.filter { !$0.isRoot }) { vol in
+                    Toggle(diskLabel(vol), isOn: diskBinding(vol.uuid, name: vol.name))
                 }
-                .onChange(of: diskUUID) { _, newValue in
-                    if newValue.isEmpty {
-                        DiskSelection.select(nil)
-                    } else if let vol = diskVolumes.first(where: { $0.uuid == newValue }) {
-                        DiskSelection.select(vol)
-                    }
+                // Chosen drives that are unplugged stay listed so the choice survives.
+                ForEach(diskChoices.filter { c in !diskVolumes.contains { $0.uuid == c.uuid } },
+                        id: \.uuid) { c in
+                    Toggle("\(c.name) (연결 안 됨)", isOn: diskBinding(c.uuid, name: c.name))
                 }
-                Text("내장 디스크는 항상 표시합니다. 외장 디스크를 고르면 DISK 패널에 "
-                     + "두 디스크가 위아래로 함께 나옵니다. 연결이 끊기면 'Not connected'로 "
-                     + "표시하고, I/O 그래프는 모든 드라이브의 합계입니다.")
+                if diskVolumes.filter({ !$0.isRoot }).isEmpty && diskChoices.isEmpty {
+                    Text("연결된 외장 디스크가 없습니다.").foregroundStyle(.secondary)
+                }
+                Text("내장 디스크는 항상 표시합니다. 외장 1대는 게이지로, 2대는 목록으로 함께 "
+                     + "나오고, 3대 이상이면 5초마다 번갈아 보여 줍니다. 연결이 끊기면 "
+                     + "'Not connected'로 표시합니다. I/O의 Ext는 고른 외장 디스크의 합계입니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -221,6 +216,16 @@ struct SettingsView: View {
             log("[Settings] Launch at login: \(error.localizedDescription)")
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
+    }
+
+    private func diskBinding(_ uuid: String, name: String) -> Binding<Bool> {
+        Binding(
+            get: { diskChoices.contains { $0.uuid == uuid } },
+            set: { on in
+                diskChoices.removeAll { $0.uuid == uuid }
+                if on { diskChoices.append(.init(uuid: uuid, name: name)) }
+                DiskSelection.setSelected(diskChoices)
+            })
     }
 
     private func diskLabel(_ vol: DiskVolume) -> String {

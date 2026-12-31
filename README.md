@@ -14,13 +14,13 @@ Turns the 1920x480 LCD on your Thermalright CPU cooler into a real-time system m
 - **CPU temperature** via IOHIDEventSystemClient (no sudo required)
 - **180° rotation toggle** — Settings option for displays with inverted orientation
 - **Network traffic** with mirror bar chart (download/upload history)
-- **Disk I/O** with mirror bar chart (read/write history)
-- **Optional external disk** — show an external drive alongside the internal disk
+- **Disk I/O** with mirror bar chart (read/write history), per-drive rates when external disks are shown
+- **External disks** — show any number of external drives alongside the internal disk: one as a gauge, two as a list, three or more taking turns every 5 seconds
 - **USB hotplug** — auto-reconnect on plug/unplug and sleep/wake
 - **Menu bar app** — runs in background, no dock icon
 - **Connection status badge** — red indicator when LCD is disconnected
 - **Software brightness** — 10 levels
-- **Adaptive layout** — supports 8 to 24+ CPU cores (M1 through M5)
+- **Adaptive layout** — reads the CPU core layout at launch; up to 20 cores as per-core bars, more as a grid of boxes (tested up to the 36-core M5 Ultra)
 - **Auto-update** — daily check via Sparkle, or manual ⌘U
 
 ## Hardware
@@ -79,24 +79,39 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 ./MacTR --cli --rotate           # Enable 180° rotation
 ./MacTR --cli --test             # USB connection test
 ./MacTR --cli -b 7              # Set brightness level 7
+./MacTR --cli --simulate 36 --ultra  # Show a simulated 36-core screen on the LCD
 ```
 
 ### Snapshot Mode
 
 ```bash
 ./MacTR --snapshot output.png            # Render one frame as PNG
-./MacTR --snapshot output.png --cores 24 # Simulate 24-core layout
+./MacTR --snapshot output.png --cores 24 # Simulated 24-core screen (sample data)
+./MacTR --snapshot output.png --cores 36 --ultra --external   # 36-core Ultra with one external disk
+./MacTR --snapshot output.png --cores 10 --externals 2        # Two external disks (list layout)
 ```
 
 ## Dashboard
 
 | Panel | Metrics |
 |-------|---------|
-| **CPU** | Usage % arc gauge, per-core bars, CPU temperature, load average (1/5/15 min) |
+| **CPU** | Usage % arc gauge, per-core bars (box grid above 20 cores), CPU temperature, load average (1/5/15 min) |
 | **GPU** | Device/Renderer/Tiler utilization %, GPU memory, network traffic chart |
 | **Memory** | Active/Wired/Compressed/Available breakdown, memory pressure, swap in/out chart |
-| **Disk** | Internal disk usage (optional external drive), read/write I/O chart |
+| **Disk** | Internal disk usage plus the external drives you pick, read/write I/O chart with per-drive rates |
 | **System** | Clock, date, uptime, process count, load average, battery, MacTR's own CPU/memory load |
+
+### More screens
+
+Two external disks — shown as a list with each drive's name, usage and free space:
+
+![Two external disks](img/external-disks.png)
+
+Mac Studio M5 Ultra (36-core CPU, 80-core GPU, 512 GB) — CPU cores as a grid of boxes, with one external disk:
+
+![36-core M5 Ultra](img/ultra-36core.png)
+
+Both screens are rendered from sample data with `--snapshot`.
 
 ## Supported Devices
 
@@ -111,6 +126,13 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 - [fermion-star/apple_sensors](https://github.com/fermion-star/apple_sensors) — IOHIDEventSystemClient temperature reading
 
 ## Changelog
+
+### v1.3.25 (2026-12-31)
+- CPU panels with more than 20 cores show each core as a small box (fill height and color for load, number inside) instead of a bar, with a smaller gauge to make room — fits up to the 36-core M5 Ultra
+- Pick any number of external disks (Settings › Display › Disk, checkboxes in the order you pick them): one shows as a gauge, two as a list, three or more take turns every 5 seconds with page dots. Disk names are always shown
+- The Ext I/O rate is the total of all selected external drives
+- Fix the last core row being cut off at 16 cores
+- The external disk chosen in 1.3.24 is kept
 
 ### v1.3.24 (2026-12-06)
 - Fix a memory leak — MacTR grew to over 500 MB after two days. The metrics loop now drains its autorelease pool every pass, and log timestamps reuse one date formatter
@@ -127,10 +149,6 @@ Runs as a menu bar app. Click the display icon to see connection status, open Se
 - Optional external disk (Settings › Display › Disk) — the internal disk is always shown; pick one external drive to show it alongside
 - With an external drive selected, the DISK panel shows both drives in two rows (gauge, total, used, free)
 - An unplugged drive shows "Not connected" and updates as soon as it is plugged back in
-
-### v1.3.20 (2026-11-21)
-- Fix the MEMORY breakdown where "Compressed" overlapped its value at 10 GB or more — values are right-aligned, labels shrink only when they would collide
-- Values of 100 GB or more are shown without a decimal (e.g. 128G)
 
 Older releases: see [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
